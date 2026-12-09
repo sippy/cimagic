@@ -51,9 +51,9 @@ jobs:
           echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99archive
         fi
         apt-get update
-        apt-get install -y bash git build-essential devscripts debhelper fakeroot zip
+        apt-get install -y --no-install-recommends bash git build-essential devscripts debhelper fakeroot zip
         if [ ! -z "${{ inputs.apt_depends }}" ]; then
-          apt-get install -y ${{ inputs.apt_depends }}
+          apt-get install -y --no-install-recommends ${{ inputs.apt_depends }}
         fi
 
     - uses: actions/checkout@v6
