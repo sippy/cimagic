@@ -241,8 +241,10 @@ jobs:
       run: &set_dynamic_environment |
         GIT_BRANCH="${GITHUB_HEAD_REF:-${GITHUB_REF#refs/heads/}}"
         GIT_BRANCH="${GIT_BRANCH#refs/tags/}"
-        BUILD_IMAGE="${GHCR_REPO}:${GIT_BRANCH}-${BUILD_SUFX}"
-        D_CACHE_IMAGE="${GHCR_REPO}-buildcache:${GIT_BRANCH}-${BUILD_SUFX}"
+        # Branches such as fix/wheels cannot be used verbatim in Docker tags.
+        IMAGE_REF="$(printf '%s' "${GIT_BRANCH}" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_.-]+/-/g; s/^[.-]+//; s/[.-]+$//')"
+        BUILD_IMAGE="${GHCR_REPO}:${IMAGE_REF}-${BUILD_SUFX}"
+        D_CACHE_IMAGE="${GHCR_REPO}-buildcache:${IMAGE_REF}-${BUILD_SUFX}"
         if [ "${{ github.event_name }}" != 'pull_request' ]
         then
           CACHE_IMAGE="scratch"
@@ -255,10 +257,13 @@ jobs:
             fi
           done
           CACHE_SPEC="type=registry,ref=${D_CACHE_IMAGE}"
+          CACHE_TO="${CACHE_SPEC},mode=${{ inputs.cache_mode }},compression=zstd"
           DO_PUSH="${{ inputs.push_build_results }}"
         else
           CACHE_IMAGE="scratch"
-          CACHE_SPEC="gha"
+          # Separate concurrent Python/manylinux builds in the GHA cache.
+          CACHE_SPEC="type=gha,scope=${BUILD_SUFX}"
+          CACHE_TO="${CACHE_SPEC},mode=${{ inputs.cache_mode }}"
           DO_PUSH="false"
         fi
         case "${BASE_KIND}" in
@@ -280,6 +285,7 @@ jobs:
         echo "CCache Image: ${CCACHE_IMAGE}"
         echo "Timestamp: ${TIMESTAMP}"
         echo "CACHE_SPEC=${CACHE_SPEC}" >> $GITHUB_ENV
+        echo "CACHE_TO=${CACHE_TO}" >> $GITHUB_ENV
         echo "PYTHON_CMD=${PYTHON_CMD}" >> $GITHUB_ENV
         echo "BUILD_IMAGE=${BUILD_IMAGE}" >> $GITHUB_ENV
         echo "CACHE_IMAGE=${CACHE_IMAGE}" >> $GITHUB_ENV
@@ -496,7 +502,7 @@ jobs:
         push: ${{ env.DO_PUSH }}
         outputs: type=local,dest=dist_out
         cache-from: ${{ env.CACHE_SPEC }}
-        cache-to: ${{ env.CACHE_SPEC }},mode=${{ inputs.cache_mode }},compression=zstd
+        cache-to: ${{ env.CACHE_TO }}
 
     - name: Collect Wheels
       run: |
