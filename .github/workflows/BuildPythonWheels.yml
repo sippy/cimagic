@@ -295,14 +295,19 @@ jobs:
         echo "TIMESTAMP=${TIMESTAMP}" >> $GITHUB_ENV
 
     - name: Restore QEMU binfmt image cache
+      id: qemu-cache
       uses: actions/cache/restore@v5
       with:
         path: ${{ inputs.qemu_image_cache_key != '' && inputs.qemu_image_cache_path != '' && inputs.qemu_image_cache_tar != '' && inputs.qemu_image_cache_path || needs.cache_qemu_image.outputs.image-cache-path }}
         key: ${{ inputs.qemu_image_cache_key != '' && inputs.qemu_image_cache_path != '' && inputs.qemu_image_cache_tar != '' && inputs.qemu_image_cache_key || needs.cache_qemu_image.outputs.image-cache-key }}
-        fail-on-cache-miss: true
 
     - name: Load QEMU binfmt image
-      run: docker load --input "${{ inputs.qemu_image_cache_key != '' && inputs.qemu_image_cache_path != '' && inputs.qemu_image_cache_tar != '' && inputs.qemu_image_cache_tar || needs.cache_qemu_image.outputs.image-cache-tar }}"
+      env:
+        QEMU_IMAGE: ${{ inputs.qemu_image }}
+        IMAGE_TAR: ${{ inputs.qemu_image_cache_key != '' && inputs.qemu_image_cache_path != '' && inputs.qemu_image_cache_tar != '' && inputs.qemu_image_cache_tar || needs.cache_qemu_image.outputs.image-cache-tar }}
+        CACHE_HIT: ${{ steps.qemu-cache.outputs.cache-hit }}
+      run: |
+        if [ "${CACHE_HIT}" = true ]; then docker load --input "${IMAGE_TAR}"; else docker pull "${QEMU_IMAGE}"; fi
 
     - name: Set up QEMU
       env:
@@ -314,24 +319,33 @@ jobs:
         docker run --rm --privileged "${QEMU_IMAGE}" --install all
 
     - name: Restore BuildKit image cache
+      id: buildkit-cache
       uses: actions/cache/restore@v5
       with:
         path: ${{ inputs.buildkit_image_cache_key != '' && inputs.buildkit_image_cache_path != '' && inputs.buildkit_image_cache_tar != '' && inputs.buildkit_image_cache_path || needs.cache_buildkit_image.outputs.image-cache-path }}
         key: ${{ inputs.buildkit_image_cache_key != '' && inputs.buildkit_image_cache_path != '' && inputs.buildkit_image_cache_tar != '' && inputs.buildkit_image_cache_key || needs.cache_buildkit_image.outputs.image-cache-key }}
-        fail-on-cache-miss: true
 
     - name: Load BuildKit image
-      run: docker load --input "${{ inputs.buildkit_image_cache_key != '' && inputs.buildkit_image_cache_path != '' && inputs.buildkit_image_cache_tar != '' && inputs.buildkit_image_cache_tar || needs.cache_buildkit_image.outputs.image-cache-tar }}"
+      env:
+        BUILDKIT_IMAGE: ${{ inputs.buildkit_image }}
+        IMAGE_TAR: ${{ inputs.buildkit_image_cache_key != '' && inputs.buildkit_image_cache_path != '' && inputs.buildkit_image_cache_tar != '' && inputs.buildkit_image_cache_tar || needs.cache_buildkit_image.outputs.image-cache-tar }}
+        CACHE_HIT: ${{ steps.buildkit-cache.outputs.cache-hit }}
+      run: |
+        if [ "${CACHE_HIT}" = true ]; then docker load --input "${IMAGE_TAR}"; else docker pull "${BUILDKIT_IMAGE}"; fi
 
     - name: Restore local registry image cache
+      id: registry-cache
       uses: actions/cache/restore@v5
       with:
         path: ${{ needs.cache_registry_image.outputs.image-cache-path }}
         key: ${{ needs.cache_registry_image.outputs.image-cache-key }}
-        fail-on-cache-miss: true
 
     - name: Load local registry image
-      run: docker load --input "${{ needs.cache_registry_image.outputs.image-cache-tar }}"
+      env:
+        IMAGE_TAR: ${{ needs.cache_registry_image.outputs.image-cache-tar }}
+        CACHE_HIT: ${{ steps.registry-cache.outputs.cache-hit }}
+      run: |
+        if [ "${CACHE_HIT}" = true ]; then docker load --input "${IMAGE_TAR}"; else docker pull registry:2; fi
 
     - name: Compute ManyLinux image cache metadata
       id: manylinux-cache
@@ -350,11 +364,11 @@ jobs:
         echo "image-cache-tar=${IMAGE_TAR}" >> "${GITHUB_OUTPUT}"
 
     - name: Restore ManyLinux image cache
+      id: manylinux-image-cache
       uses: actions/cache/restore@v5
       with:
         path: ${{ steps.manylinux-cache.outputs.image-cache-path }}
         key: ${{ steps.manylinux-cache.outputs.image-cache-key }}
-        fail-on-cache-miss: true
 
     - name: Compute CCache image cache metadata
       id: ccache-cache
@@ -381,11 +395,11 @@ jobs:
         echo "image-cache-tar=${IMAGE_TAR}" >> "${GITHUB_OUTPUT}"
 
     - name: Restore CCache image cache
+      id: ccache-image-cache
       uses: actions/cache/restore@v5
       with:
         path: ${{ steps.ccache-cache.outputs.image-cache-path }}
         key: ${{ steps.ccache-cache.outputs.image-cache-key }}
-        fail-on-cache-miss: true
 
     - name: Start local image registry
       run: |
@@ -424,12 +438,16 @@ jobs:
       id: local-manylinux
       env:
         LOCAL_IMAGE: localhost:5000/pypa/manylinux_${{ matrix.mnl-version }}:latest
+        CACHE_HIT: ${{ steps.manylinux-image-cache.outputs.cache-hit }}
+        IMAGE_TAR: ${{ steps.manylinux-cache.outputs.image-cache-tar }}
       run: |
         set -euo pipefail
-        skopeo copy --all \
-          --dest-tls-verify=false \
-          "oci-archive:${{ steps.manylinux-cache.outputs.image-cache-tar }}:${MANYLINUX_IMAGE_ARCHIVE_REF}" \
-          "docker://${LOCAL_IMAGE}"
+        if [ "${CACHE_HIT}" = true ]; then
+          SOURCE="oci-archive:${IMAGE_TAR}:${MANYLINUX_IMAGE_ARCHIVE_REF}"
+        else
+          SOURCE="docker://${BASE_IMAGE}"
+        fi
+        skopeo copy --all --dest-tls-verify=false "${SOURCE}" "docker://${LOCAL_IMAGE}"
         PLATFORMS="$(skopeo inspect --raw --tls-verify=false "docker://${LOCAL_IMAGE}" | \
           jq -r '.manifests[] | "\(.platform.os)/\(.platform.architecture)\(if .platform.variant != null then "/\(.platform.variant)" else "" end)"' | \
           sort -u | grep -v unknown | paste -sd ',')"
@@ -446,12 +464,16 @@ jobs:
       id: local-ccache
       env:
         LOCAL_IMAGE: localhost:5000/sobomax/ccache:latest-${{ env.CCACHE_IMG_TAG }}
+        CACHE_HIT: ${{ steps.ccache-image-cache.outputs.cache-hit }}
+        IMAGE_TAR: ${{ steps.ccache-cache.outputs.image-cache-tar }}
       run: |
         set -euo pipefail
-        skopeo copy --all \
-          --dest-tls-verify=false \
-          "oci-archive:${{ steps.ccache-cache.outputs.image-cache-tar }}:${CCACHE_IMAGE_ARCHIVE_REF}" \
-          "docker://${LOCAL_IMAGE}"
+        if [ "${CACHE_HIT}" = true ]; then
+          SOURCE="oci-archive:${IMAGE_TAR}:${CCACHE_IMAGE_ARCHIVE_REF}"
+        else
+          SOURCE="docker://${CCACHE_IMAGE}"
+        fi
+        skopeo copy --all --dest-tls-verify=false "${SOURCE}" "docker://${LOCAL_IMAGE}"
         echo "image=${LOCAL_IMAGE}" >> "${GITHUB_OUTPUT}"
 
     - name: Load cache image into local registry
